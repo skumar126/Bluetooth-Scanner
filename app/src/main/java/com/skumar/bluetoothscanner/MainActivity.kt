@@ -1,0 +1,76 @@
+package com.skumar.bluetoothscanner
+
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.ViewModelProvider
+import com.skumar.bluetoothscanner.ble.BleScannerManager
+import com.skumar.bluetoothscanner.ui.ScannerScreen
+import com.skumar.bluetoothscanner.ui.ScannerViewModel
+import com.skumar.bluetoothscanner.ui.theme.BluetoothScannerTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: ScannerViewModel by lazy {
+        ViewModelProvider(this).get(ScannerViewModel::class.java)
+    }
+
+    private var startScanAfterResult = false
+
+    private val requestPermissions: ActivityResultLauncher<Array<String>> =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            viewModel.refreshState()
+            if (startScanAfterResult) {
+                if (results.values.all { it }) {
+                    viewModel.startScan()
+                } else {
+                    viewModel.notify("Bluetooth permissions were denied.")
+                }
+            }
+            startScanAfterResult = false
+        }
+
+    private val enableBluetooth: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            viewModel.refreshState()
+            if (startScanAfterResult) {
+                if (viewModel.bluetoothEnabled.value) {
+                    viewModel.startScan()
+                } else {
+                    viewModel.notify("Bluetooth is still off.")
+                }
+            }
+            startScanAfterResult = false
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val requiredPermissions = BleScannerManager(this).requiredPermissions
+
+        setContent {
+            BluetoothScannerTheme {
+                ScannerScreen(
+                    viewModel = viewModel,
+                    onRequestPermissions = {
+                        startScanAfterResult = true
+                        requestPermissions.launch(requiredPermissions)
+                    },
+                    onEnableBluetooth = {
+                        startScanAfterResult = true
+                        enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshState()
+    }
+}
