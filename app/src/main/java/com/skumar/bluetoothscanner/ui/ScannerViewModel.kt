@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.skumar.bluetoothscanner.ble.BleScannerManager
 import com.skumar.bluetoothscanner.model.DeviceClassifier
+import com.skumar.bluetoothscanner.model.DeviceOs
 import com.skumar.bluetoothscanner.model.DeviceType
 import com.skumar.bluetoothscanner.model.LeDevice
 import kotlinx.coroutines.channels.BufferOverflow
@@ -206,6 +207,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 ?: previous?.serviceUuids
                 ?: emptyList()
             val appearance = DeviceClassifier.appearanceFromAdvertisingData(result.scanRecord?.bytes)
+            val manufacturerIds = buildSet {
+                result.scanRecord?.manufacturerSpecificData?.let { data ->
+                    for (index in 0 until data.size()) add(data.keyAt(index))
+                }
+            }
 
             val classifiedType = DeviceClassifier.classify(deviceName, serviceUuids, appearance)
             // Advertisements are intermittent: keep the last known type instead of flickering
@@ -214,6 +220,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 previous?.deviceType ?: DeviceType.UNKNOWN
             } else {
                 classifiedType
+            }
+            val classifiedOs = DeviceClassifier.classifyOs(deviceName, manufacturerIds, serviceUuids)
+            val deviceOs = if (classifiedOs == DeviceOs.UNKNOWN) {
+                previous?.deviceOs ?: DeviceOs.UNKNOWN
+            } else {
+                classifiedOs
             }
 
             devicesById[address] = LeDevice(
@@ -225,6 +237,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 seenCount = (previous?.seenCount ?: 0) + 1,
                 serviceUuids = serviceUuids,
                 deviceType = deviceType,
+                deviceOs = deviceOs,
                 appearance = if (appearance != 0) appearance else previous?.appearance ?: 0,
             )
         }

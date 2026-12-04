@@ -32,6 +32,35 @@ object DeviceClassifier {
         return APPEARANCE_UNKNOWN
     }
 
+    /**
+     * Guesses the device OS from the advertised name, Bluetooth SIG manufacturer identifiers
+     * (company IDs) and service UUIDs. Advertisements are often incomplete, so callers should
+     * keep the last non-unknown result for a device.
+     */
+    fun classifyOs(
+        name: String?,
+        manufacturerIds: Set<Int>,
+        serviceUuids: List<String>,
+    ): DeviceOs {
+        val deviceName = name.orEmpty()
+        val fromName = OS_NAME_RULES
+            .firstOrNull { (_, pattern) -> pattern.containsMatchIn(deviceName) }
+            ?.type
+        if (fromName != null) return fromName
+
+        return when {
+            manufacturerIds.contains(MANUFACTURER_APPLE) -> DeviceOs.IOS
+            manufacturerIds.contains(MANUFACTURER_MICROSOFT) -> DeviceOs.WINDOWS
+            manufacturerIds.any { it in ANDROID_MANUFACTURERS } -> DeviceOs.ANDROID
+
+            serviceUuids.any { uuid ->
+                uuid.substringBefore('-').takeLast(4).equals(GOOGLE_FAST_PAIR_UUID, ignoreCase = true)
+            } -> DeviceOs.ANDROID
+
+            else -> DeviceOs.UNKNOWN
+        }
+    }
+
     fun classify(name: String?, serviceUuids: List<String>, appearance: Int): DeviceType {
         if (appearance != APPEARANCE_UNKNOWN) {
             val fromAppearance = fromAppearance(appearance)
@@ -95,9 +124,35 @@ object DeviceClassifier {
     }
 
     private data class NameRule(val type: DeviceType, val pattern: Regex)
+    private data class OsNameRule(val type: DeviceOs, val pattern: Regex)
 
     private const val APPEARANCE_UNKNOWN = 0
     private const val AD_TYPE_APPEARANCE = 0x19
+
+    // Bluetooth SIG company identifiers: Apple, Microsoft, Google and Samsung.
+    private const val MANUFACTURER_APPLE = 0x004C
+    private const val MANUFACTURER_MICROSOFT = 0x0006
+    private val ANDROID_MANUFACTURERS = setOf(0x00E0, 0x0075)
+    private const val GOOGLE_FAST_PAIR_UUID = "fe2c"
+
+    private fun osRule(type: DeviceOs, pattern: String): OsNameRule =
+        OsNameRule(type, Regex(pattern, RegexOption.IGNORE_CASE))
+
+    // Most specific first: e.g. "iPhone" must not be mistaken for a generic Android phone.
+    private val OS_NAME_RULES = listOf(
+        osRule(
+            DeviceOs.IOS,
+            "iphone|ipad|ipod|airpods|airtag|apple watch|apple tv|homepod|macbook|imac|mac os|\\bapple\\b",
+        ),
+        osRule(
+            DeviceOs.WINDOWS,
+            "\\bwindows\\b|win\\s?(?:10|11)|\\bsurface\\b|desktop-[a-z0-9]+|\\bsurface (?:pro|book|go|hub)\\b",
+        ),
+        osRule(
+            DeviceOs.ANDROID,
+            "\\bandroid\\b|\\bpixel\\b|galaxy|oneplus|xiaomi|redmi|poco|motorola|nokia|\\bhtc\\b|samsung|fast ?pair",
+        ),
+    )
 
     // 0x180D heart rate, 0x1818 weight scale, 0x1822 cycling power,
     // 0x1824 indoor cycling, 0x1826 fitness machine.

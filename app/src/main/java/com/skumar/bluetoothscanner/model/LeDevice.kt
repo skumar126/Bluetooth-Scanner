@@ -10,6 +10,8 @@ data class LeDevice(
     val serviceUuids: List<String>,
     /** Best-guess category derived from appearance, advertised name and service UUIDs. */
     val deviceType: DeviceType = DeviceType.UNKNOWN,
+    /** Best-guess OS derived from the advertised name, manufacturer ID and service UUIDs. */
+    val deviceOs: DeviceOs = DeviceOs.UNKNOWN,
     /** Raw GAP appearance value from the advertisement, or 0 when not advertised. */
     val appearance: Int = 0,
 ) {

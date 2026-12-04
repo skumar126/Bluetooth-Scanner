@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.skumar.bluetoothscanner.model.DeviceOs
 import com.skumar.bluetoothscanner.model.LeDevice
 import kotlin.math.roundToInt
 
@@ -265,7 +266,7 @@ private fun DeviceRow(device: LeDevice) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DeviceTypeBadge(device.deviceType)
+                DeviceOsBadge(device.deviceOs)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -276,7 +277,7 @@ private fun DeviceRow(device: LeDevice) {
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${device.deviceType.label} · ${device.address}",
+                        text = "${device.deviceType.label} · ${device.deviceOs.label} · ${device.address}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
