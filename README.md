@@ -10,7 +10,7 @@ A small Jetpack Compose Android app that scans for nearby Bluetooth Low Energy (
 - Sorts devices by strongest signal first and refreshes RSSI as advertisements arrive.
 - Filters the list by device name or MAC address and clears the results.
 - Handles scan failures and permission denials with an in-app snackbar message.
-- Supports light and dark themes.
+- Follows the device's Day/Night theme automatically (app colors and system bars).
 
 ## Requirements
 

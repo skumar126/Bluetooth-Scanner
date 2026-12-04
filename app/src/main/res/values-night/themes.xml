@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Night mode: dark window, light icons on the dark status/navigation bars.
+         Android picks this automatically when the device is in dark mode. -->
+    <style name="Theme.BluetoothScanner" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@color/status_bar</item>
+        <item name="android:navigationBarColor">@color/status_bar</item>
+    </style>
+
+</resources>
