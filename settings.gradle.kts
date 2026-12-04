@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "BluetoothScanner"
 include(":app")
+include(":shared")

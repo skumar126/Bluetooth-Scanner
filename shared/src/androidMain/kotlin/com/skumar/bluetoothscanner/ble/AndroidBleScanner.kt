@@ -5,27 +5,23 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 
-/**
- * Thin wrapper around the platform BLE scanner. All permission checks are done here so callers
- * only have to decide what to show when something is missing.
- */
-class BleScannerManager(context: Context) {
+/** Android implementation of [BleScanner] using BluetoothLeScanner. */
+class AndroidBleScanner(context: Context) : BleScanner {
 
     private val appContext = context.applicationContext
     private val bluetoothManager =
         appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
 
-    val adapter: BluetoothAdapter?
+    private val adapter: BluetoothAdapter?
         get() = bluetoothManager?.adapter
 
-    val isBluetoothEnabled: Boolean
+    override val isBluetoothEnabled: Boolean
         get() = adapter?.isEnabled == true
 
     val requiredPermissions: Array<String>
@@ -38,21 +34,18 @@ class BleScannerManager(context: Context) {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-    fun hasRequiredPermissions(): Boolean = requiredPermissions.all { permission ->
-        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
-    }
+    override val hasRequiredPermissions: Boolean
+        get() = requiredPermissions.all { permission ->
+            ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+        }
 
-    /**
-     * Starts a low-latency scan for all nearby BLE advertisements.
-     * Returns true when scanning actually started.
-     */
-    fun startScan(
-        onResult: (ScanResult) -> Unit,
+    override fun startScan(
+        onResult: (ScanRecord) -> Unit,
         onError: (String) -> Unit,
     ): Boolean {
         if (isScanning) return true
 
-        if (!hasRequiredPermissions()) {
+        if (!hasRequiredPermissions) {
             onError("Bluetooth permissions are required to scan for devices.")
             return false
         }
@@ -80,14 +73,14 @@ class BleScannerManager(context: Context) {
             leScanner.startScan(null, settings, scanCallback)
             isScanning = true
             true
-        } catch (securityException: SecurityException) {
+        } catch (_: SecurityException) {
             onError("Permission denied while starting the scan.")
             reset()
             false
         }
     }
 
-    fun stopScan() {
+    override fun stopScan() {
         try {
             if (isScanning) scanner?.stopScan(scanCallback)
         } catch (_: SecurityException) {
@@ -106,17 +99,17 @@ class BleScannerManager(context: Context) {
 
     private var scanner: BluetoothLeScanner? = null
     private var isScanning = false
-    private var onResult: ((ScanResult) -> Unit)? = null
+    private var onResult: ((ScanRecord) -> Unit)? = null
     private var onError: ((String) -> Unit)? = null
 
     private val scanCallback = object : ScanCallback() {
 
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            onResult?.invoke(result)
+        override fun onScanResult(callbackType: Int, result: android.bluetooth.le.ScanResult) {
+            result.toScanRecord()?.let { onResult?.invoke(it) }
         }
 
-        override fun onBatchScanResults(results: MutableList<ScanResult>) {
-            results.forEach { onResult?.invoke(it) }
+        override fun onBatchScanResults(results: MutableList<android.bluetooth.le.ScanResult>) {
+            results.forEach { result -> result.toScanRecord()?.let { onResult?.invoke(it) } }
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -133,5 +126,21 @@ class BleScannerManager(context: Context) {
             reset()
             errorHandler?.invoke(message)
         }
+    }
+
+    private fun android.bluetooth.le.ScanResult.toScanRecord(): ScanRecord? {
+        val address = device.address ?: return null
+        val deviceName = try {
+            device.name
+        } catch (_: SecurityException) {
+            null
+        }
+        return ScanRecord(
+            identifier = address,
+            name = deviceName,
+            rssi = rssi,
+            serviceUuids = scanRecord?.serviceUuids?.map { it.toString() } ?: emptyList(),
+            advertisingBytes = scanRecord?.bytes,
+        )
     }
 }

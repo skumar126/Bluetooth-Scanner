@@ -8,21 +8,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModelProvider
-import com.skumar.bluetoothscanner.ble.BleScannerManager
-import com.skumar.bluetoothscanner.ui.ScannerScreen
+import com.skumar.bluetoothscanner.ble.AndroidBleScanner
+import com.skumar.bluetoothscanner.ble.PlatformComponents
+import com.skumar.bluetoothscanner.ui.ScannerApp
 import com.skumar.bluetoothscanner.ui.ScannerViewModel
-import com.skumar.bluetoothscanner.ui.SettingsScreen
-import com.skumar.bluetoothscanner.ui.theme.BluetoothScannerTheme
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: ScannerViewModel by lazy {
-        ViewModelProvider(this).get(ScannerViewModel::class.java)
+    private val components by lazy { PlatformComponents(this) }
+    private val viewModel by lazy { ScannerViewModel(components.bleScanner, components.settings) }
+    private val requiredPermissions by lazy {
+        (components.bleScanner as AndroidBleScanner).requiredPermissions
     }
 
     private var startScanAfterResult = false
@@ -58,31 +54,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val requiredPermissions = BleScannerManager(this).requiredPermissions
-
         setContent {
-            BluetoothScannerTheme {
-                var showSettings by remember { mutableStateOf(false) }
-                if (showSettings) {
-                    SettingsScreen(
-                        viewModel = viewModel,
-                        onBack = { showSettings = false },
-                    )
-                } else {
-                    ScannerScreen(
-                        viewModel = viewModel,
-                        onRequestPermissions = {
-                            startScanAfterResult = true
-                            requestPermissions.launch(requiredPermissions)
-                        },
-                        onEnableBluetooth = {
-                            startScanAfterResult = true
-                            enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-                        },
-                        onOpenSettings = { showSettings = true },
-                    )
-                }
-            }
+            ScannerApp(
+                viewModel = viewModel,
+                onRequestPermissions = {
+                    startScanAfterResult = true
+                    requestPermissions.launch(requiredPermissions)
+                },
+                onEnableBluetooth = {
+                    startScanAfterResult = true
+                    enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                },
+            )
         }
     }
 

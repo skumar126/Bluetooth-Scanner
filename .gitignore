@@ -6,6 +6,10 @@
 .DS_Store
 /build/
 /app/build/
+/shared/build/
+/iosApp/build/
+iosApp/iosApp.xcodeproj/project.xcworkspace/
+iosApp/iosApp.xcodeproj/xcuserdata/
 /captures/
 .externalNativeBuild/
 .cxx/

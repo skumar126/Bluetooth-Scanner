@@ -1,18 +1,20 @@
 package com.skumar.bluetoothscanner.ui
 
-import android.app.Application
-import android.bluetooth.le.ScanResult
-import android.content.Context
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import com.skumar.bluetoothscanner.ble.BleScannerManager
+import com.skumar.bluetoothscanner.ble.BleScanner
+import com.skumar.bluetoothscanner.ble.ScanRecord
+import com.skumar.bluetoothscanner.ble.SettingsStore
 import com.skumar.bluetoothscanner.model.DeviceClassifier
 import com.skumar.bluetoothscanner.model.DeviceType
 import com.skumar.bluetoothscanner.model.LeDevice
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,36 +23,42 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.time.Clock
 
 enum class SortMode { SIGNAL, TRUST }
 
-class ScannerViewModel(application: Application) : AndroidViewModel(application) {
-
+/** Shared between Android and iOS. Holds no platform-specific imports. */
+@OptIn(kotlin.time.ExperimentalTime::class)
+class ScannerViewModel(
+    private val bleScanner: BleScanner,
+    private val settings: SettingsStore,
+) {
     companion object {
         /** BLE can emit hundreds of adverts per second; repaint at most 4x per second. */
         private const val UI_UPDATE_INTERVAL_MS = 250L
+        private const val KEY_SCAN_DURATION = "scan_duration_seconds"
+        private const val KEY_SORT_MODE = "sort_mode"
     }
 
-    private val bleScanner = BleScannerManager(application)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val devicesLock = SynchronizedObject()
     private val devicesById = LinkedHashMap<String, LeDevice>()
 
     // Adverts are parsed and deduplicated off the main thread. Newest packets win if the
     // consumer falls behind, since the UI only needs the most recent value per device.
-    private val scanResults = Channel<ScanResult>(
+    private val scanResults = Channel<ScanRecord>(
         capacity = 512,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
     init {
-        viewModelScope.launch(Dispatchers.Default) {
-            for (result in scanResults) {
-                handleScanResult(result)
+        scope.launch {
+            for (record in scanResults) {
+                handleScanResult(record)
                 scheduleDevicePublish()
             }
         }
     }
-
-    private val prefs = application.getSharedPreferences("scan_settings", Context.MODE_PRIVATE)
 
     private val _devices = MutableStateFlow<List<LeDevice>>(emptyList())
     val devices: StateFlow<List<LeDevice>> = _devices.asStateFlow()
@@ -58,18 +66,18 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
-    private val _permissionGranted = MutableStateFlow(bleScanner.hasRequiredPermissions())
+    private val _permissionGranted = MutableStateFlow(bleScanner.hasRequiredPermissions)
     val permissionGranted: StateFlow<Boolean> = _permissionGranted.asStateFlow()
 
     private val _bluetoothEnabled = MutableStateFlow(bleScanner.isBluetoothEnabled)
     val bluetoothEnabled: StateFlow<Boolean> = _bluetoothEnabled.asStateFlow()
 
-    private val _scanDurationSeconds = MutableStateFlow(prefs.getInt("scan_duration_seconds", 30))
+    private val _scanDurationSeconds = MutableStateFlow(settings.getInt(KEY_SCAN_DURATION, 30))
     val scanDurationSeconds: StateFlow<Int> = _scanDurationSeconds.asStateFlow()
 
     private val _sortMode = MutableStateFlow(
-        runCatching { SortMode.valueOf(prefs.getString("sort_mode", SortMode.SIGNAL.name)!!) }
-            .getOrDefault(SortMode.SIGNAL)
+        runCatching { SortMode.valueOf(settings.getString(KEY_SORT_MODE, SortMode.SIGNAL.name)) }
+            .getOrDefault(SortMode.SIGNAL),
     )
     val sortMode: StateFlow<SortMode> = _sortMode.asStateFlow()
 
@@ -87,12 +95,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     fun setScanDuration(seconds: Int) {
         val value = seconds.coerceAtLeast(0)
         _scanDurationSeconds.value = value
-        prefs.edit().putInt("scan_duration_seconds", value).apply()
+        settings.setInt(KEY_SCAN_DURATION, value)
     }
 
     fun setSortMode(mode: SortMode) {
         _sortMode.value = mode
-        prefs.edit().putString("sort_mode", mode.name).apply()
+        settings.setString(KEY_SORT_MODE, mode.name)
         publishDevices()
     }
 
@@ -103,20 +111,20 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     /** Coalesce bursts of adverts into a single, trailing UI update. */
     private fun scheduleDevicePublish() {
         if (publishJob?.isActive == true) return
-        publishJob = viewModelScope.launch(Dispatchers.Default) {
+        publishJob = scope.launch(Dispatchers.Default) {
             delay(UI_UPDATE_INTERVAL_MS)
             publishDevices()
         }
     }
 
     private fun publishDevices() {
-        val sorted = synchronized(devicesById) {
+        val sorted = synchronized(devicesLock) {
             devicesById.values.sortedWith(
                 when (_sortMode.value) {
                     SortMode.SIGNAL -> compareByDescending<LeDevice> { it.rssi }
                     SortMode.TRUST -> compareByDescending<LeDevice> { it.trustScore }
                         .thenByDescending { it.rssi }
-                }
+                },
             )
         }
         _devices.value = sorted
@@ -124,7 +132,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     /** Re-read the permission and Bluetooth state after returning from a system dialog. */
     fun refreshState() {
-        _permissionGranted.value = bleScanner.hasRequiredPermissions()
+        _permissionGranted.value = bleScanner.hasRequiredPermissions
         _bluetoothEnabled.value = bleScanner.isBluetoothEnabled
     }
 
@@ -141,7 +149,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val started = bleScanner.startScan(
-            onResult = { result -> scanResults.trySend(result) },
+            onResult = { record -> scanResults.trySend(record) },
             onError = { message ->
                 cancelScanTimer()
                 _isScanning.value = false
@@ -167,7 +175,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         cancelScanTimer()
         val seconds = _scanDurationSeconds.value
         if (seconds <= 0) return
-        scanTimerJob = viewModelScope.launch {
+        scanTimerJob = scope.launch {
             delay(seconds * 1000L)
             if (_isScanning.value) {
                 bleScanner.stopScan()
@@ -185,27 +193,20 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     fun clearDevices() {
         publishJob?.cancel()
         publishJob = null
-        synchronized(devicesById) { devicesById.clear() }
+        synchronized(devicesLock) { devicesById.clear() }
         _devices.value = emptyList()
         sendMessage("Device list cleared.")
     }
 
-    private fun handleScanResult(result: ScanResult) {
-        val address = result.device.address ?: return
-        val name = try {
-            result.device.name
-        } catch (_: SecurityException) {
-            null
-        }
-        val now = System.currentTimeMillis()
-
-        synchronized(devicesById) {
-            val previous = devicesById[address]
-            val deviceName = name?.takeIf { it.isNotBlank() } ?: previous?.name
-            val serviceUuids = result.scanRecord?.serviceUuids?.map { it.toString() }
+    private fun handleScanResult(record: ScanRecord) {
+        val now = Clock.System.now().toEpochMilliseconds()
+        synchronized(devicesLock) {
+            val previous = devicesById[record.identifier]
+            val deviceName = record.name?.takeIf { it.isNotBlank() } ?: previous?.name
+            val serviceUuids = record.serviceUuids.takeIf { it.isNotEmpty() }
                 ?: previous?.serviceUuids
                 ?: emptyList()
-            val appearance = DeviceClassifier.appearanceFromAdvertisingData(result.scanRecord?.bytes)
+            val appearance = DeviceClassifier.appearanceFromAdvertisingData(record.advertisingBytes)
 
             val classifiedType = DeviceClassifier.classify(deviceName, serviceUuids, appearance)
             // Advertisements are intermittent: keep the last known type instead of flickering
@@ -216,10 +217,10 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 classifiedType
             }
 
-            devicesById[address] = LeDevice(
-                address = address,
+            devicesById[record.identifier] = LeDevice(
+                address = record.identifier,
                 name = deviceName,
-                rssi = result.rssi,
+                rssi = record.rssi,
                 lastSeenMillis = now,
                 firstSeenMillis = previous?.firstSeenMillis ?: now,
                 seenCount = (previous?.seenCount ?: 0) + 1,
@@ -231,16 +232,17 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun sendMessage(message: String) {
-        viewModelScope.launch {
+        scope.launch {
             _messages.emit(message)
         }
     }
 
-    override fun onCleared() {
+    /** Call when the UI is disposed so scans and timers do not outlive the screen. */
+    fun close() {
         cancelScanTimer()
         publishJob?.cancel()
         scanResults.close()
         bleScanner.stopScan()
-        super.onCleared()
+        scope.cancel()
     }
 }
