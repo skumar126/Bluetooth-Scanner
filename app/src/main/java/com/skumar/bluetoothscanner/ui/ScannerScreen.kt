@@ -15,35 +15,40 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.skumar.bluetoothscanner.model.LeDevice
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,13 +56,15 @@ fun ScannerScreen(
     viewModel: ScannerViewModel,
     onRequestPermissions: () -> Unit,
     onEnableBluetooth: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val devices by viewModel.devices.collectAsState()
     val isScanning by viewModel.isScanning.collectAsState()
     val permissionGranted by viewModel.permissionGranted.collectAsState()
     val bluetoothEnabled by viewModel.bluetoothEnabled.collectAsState()
+    val scanDurationSeconds by viewModel.scanDurationSeconds.collectAsState()
+    val filter by viewModel.filter.collectAsState()
 
-    var filter by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -82,6 +89,14 @@ fun ScannerScreen(
         topBar = {
             TopAppBar(
                 title = { Text("BLE Scanner") },
+                actions = {
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -101,6 +116,7 @@ fun ScannerScreen(
                 permissionGranted = permissionGranted,
                 bluetoothEnabled = bluetoothEnabled,
                 isScanning = isScanning,
+                scanDurationSeconds = scanDurationSeconds,
             )
 
             Row(
@@ -129,14 +145,6 @@ fun ScannerScreen(
                 }
             }
 
-            OutlinedTextField(
-                value = filter,
-                onValueChange = { filter = it },
-                label = { Text("Filter by name or MAC address") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
             Text(
                 text = "${visibleDevices.size} device(s) found",
                 style = MaterialTheme.typography.labelLarge,
@@ -164,6 +172,7 @@ private fun StatusCard(
     permissionGranted: Boolean,
     bluetoothEnabled: Boolean,
     isScanning: Boolean,
+    scanDurationSeconds: Int,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -182,6 +191,11 @@ private fun StatusCard(
                 permissionGranted,
             )
             StatusLine("Scanning", if (isScanning) "Active" else "Idle", isScanning)
+            Text(
+                text = "Auto-stop: " + if (scanDurationSeconds > 0) "${scanDurationSeconds}s" else "disabled",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -250,34 +264,61 @@ private fun DeviceRow(device: LeDevice) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = device.displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
+                DeviceTypeBadge(device.deviceType)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = device.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${device.deviceType.label} · ${device.address}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                TowerSignalIcon(strength = signalStrength, color = signalColor)
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = "${device.rssi} dBm",
                     style = MaterialTheme.typography.labelLarge,
                     color = signalColor,
                 )
             }
+        }
+    }
+}
 
-            Text(
-                text = device.address,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+/** Four-bar "tower" signal icon showing signal strength in place of the old progress bar. */
+@Composable
+private fun TowerSignalIcon(strength: Float, color: Color, modifier: Modifier = Modifier) {
+    val activeBars = (strength * 4).roundToInt().coerceIn(0, 4)
+    val barHeights = listOf(6.dp, 10.dp, 14.dp, 18.dp)
 
-            LinearProgressIndicator(
-                progress = { signalStrength },
+    Row(
+        modifier = modifier
+            .height(18.dp)
+            .semantics { contentDescription = "Signal strength: $activeBars of 4 bars" },
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        barHeights.forEachIndexed { index, barHeight ->
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp),
-                color = signalColor,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    .width(5.dp)
+                    .height(barHeight)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        if (index < activeBars) color
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    ),
             )
         }
     }
